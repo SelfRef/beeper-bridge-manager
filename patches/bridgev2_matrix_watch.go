@@ -18,9 +18,11 @@ package matrix
 
 import (
 	"context"
+	"reflect"
 	"time"
 
 	"maunium.net/go/mautrix"
+	"maunium.net/go/mautrix/appservice"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
@@ -55,10 +57,31 @@ func (as *ASIntent) watchExtract(roomID id.RoomID, eventType event.Type, content
 	if extra != nil {
 		ts = extra.Timestamp
 	}
+	intent := as.watchIntent()
+	if intent == nil {
+		return nil
+	}
 	// A custom puppet is the local user's own Matrix account, so the bridge
 	// is echoing back something the user did on the network itself rather
 	// than relaying another party's message.
 	return bridgev2.ExtractWatchEvent(
-		"in", roomID, "", as.Matrix.UserID, as.Matrix.IsCustomPuppet, eventType, content, ts,
+		"in", roomID, "", intent.UserID, intent.IsCustomPuppet, eventType, content, ts,
 	)
+}
+
+// watchIntent returns the appservice intent behind as. Newer mautrix-go
+// exposes it as a Matrix() method, older versions (still pinned by some
+// bridges) as an exported Matrix field; naming either directly would fail to
+// compile against the other, so the method is found through an interface and
+// the field through reflection.
+func (as *ASIntent) watchIntent() *appservice.IntentAPI {
+	if m, ok := any(as).(interface{ Matrix() *appservice.IntentAPI }); ok {
+		return m.Matrix()
+	}
+	if f := reflect.ValueOf(as).Elem().FieldByName("Matrix"); f.IsValid() && f.CanInterface() {
+		if api, ok := f.Interface().(*appservice.IntentAPI); ok {
+			return api
+		}
+	}
+	return nil
 }
