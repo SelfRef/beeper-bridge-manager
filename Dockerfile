@@ -28,6 +28,15 @@ ARG GO_IMAGE=golang:1-alpine
 ARG RUST_IMAGE=rust:1-alpine
 # Set to signal-none to skip the (slow, Rust) mautrix-signal build.
 ARG SIGNAL_STAGE=signal-build
+# The mautrix/signal commit BOTH signal stages build. The Rust half produces
+# libsignal_ffi.a and the Go half links it, and the two must come from the same
+# commit: libsignal's version is baked into a symbol name, so a .a from one
+# upstream commit and Go code from another fails at link time. CI passes the
+# current HEAD sha, which also makes the layers rebuild when upstream moves.
+ARG SIGNAL_REF=HEAD
+# Changes whenever any upstream bridge repo gets a new commit (CI passes a hash
+# of their HEADs). Only there to invalidate the cached clone layer.
+ARG UPSTREAM_REV=none
 
 
 # --- bridgev2 bridges + Discord -----------------------------------------
@@ -38,8 +47,10 @@ WORKDIR /build
 COPY patches /patches
 COPY build-bridges.sh /usr/local/bin/build-bridges.sh
 ARG PATCH_BRIDGES="telegram whatsapp gmessages meta twitter bluesky linkedin discord"
+ARG UPSTREAM_REV
 RUN --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=cache,target=/go/pkg/mod \
+    echo "upstream rev: ${UPSTREAM_REV}" && \
     PATCH_BRIDGES="${PATCH_BRIDGES}" /usr/local/bin/build-bridges.sh /out
 
 
@@ -49,8 +60,12 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 FROM ${RUST_IMAGE} AS signal-rust
 RUN apk add --no-cache git make cmake protoc musl-dev g++ clang-dev protobuf-dev
 WORKDIR /build
-RUN git clone --depth 1 --recurse-submodules --shallow-submodules \
-        https://github.com/mautrix/signal .
+ARG SIGNAL_REF
+RUN git init -q . \
+ && git remote add origin https://github.com/mautrix/signal \
+ && git fetch -q --depth 1 origin "$SIGNAL_REF" \
+ && git checkout -q FETCH_HEAD \
+ && git submodule update -q --init --recursive --depth 1
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     ./build-rust.sh
 
@@ -62,7 +77,11 @@ FROM ${GO_IMAGE} AS signal-build
 RUN apk add --no-cache git python3 build-base olm-dev zlib-dev
 WORKDIR /build
 COPY patches /patches
-RUN git clone --depth 1 https://github.com/mautrix/signal .
+ARG SIGNAL_REF
+RUN git init -q . \
+ && git remote add origin https://github.com/mautrix/signal \
+ && git fetch -q --depth 1 origin "$SIGNAL_REF" \
+ && git checkout -q FETCH_HEAD
 COPY --from=signal-rust /build/pkg/libsignalgo/libsignal/target/release/libsignal_ffi.a ./
 RUN --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=cache,target=/go/pkg/mod <<SH

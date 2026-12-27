@@ -121,6 +121,28 @@ jobs:
             dev.selfref.bridgemanager.base=${{ steps.base.outputs.pinned }}
             dev.selfref.bridgemanager.base_digest=${{ steps.base.outputs.digest }}
 
+      # The Dockerfile clones upstream, and BuildKit caches a clone by its
+      # command text, not by what upstream's HEAD is, so a weekly run could
+      # replay a months-old clone (and pair a fresh libsignal build with a stale
+      # Go half). Resolve the HEADs here: signal is pinned to one sha for both
+      # of its stages, and a hash of the other repos' HEADs busts the bridge
+      # clone layer whenever any of them moves.
+      - name: Resolve upstream revisions
+        id: upstream
+        run: |
+          set -euo pipefail
+          signal="$(git ls-remote https://github.com/mautrix/signal HEAD | cut -f1)"
+          [ -n "$signal" ] || { echo "::error::cannot resolve mautrix/signal HEAD"; exit 1; }
+          revs="$signal"
+          for r in telegram whatsapp gmessages meta twitter bluesky linkedin discord; do
+            h="$(git ls-remote "https://github.com/mautrix/$r" HEAD | cut -f1)"
+            [ -n "$h" ] || { echo "::error::cannot resolve mautrix/$r HEAD"; exit 1; }
+            revs="$revs $h"
+          done
+          echo "signal=${signal}" >> "$GITHUB_OUTPUT"
+          echo "rev=$(echo "$revs" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          echo "signal: ${signal}"
+
       - name: Build and push
         uses: docker/build-push-action@v7
         with:
@@ -128,6 +150,8 @@ jobs:
           platforms: linux/amd64
           build-args: |
             BASE_IMAGE=${{ steps.base.outputs.pinned }}
+            SIGNAL_REF=${{ steps.upstream.outputs.signal }}
+            UPSTREAM_REV=${{ steps.upstream.outputs.rev }}
             SIGNAL_STAGE=${{ inputs.signal_stage || 'signal-build' }}
           # Load it locally as well so the smoke test below can exercise the
           # real image instead of rebuilding it (the bridge builds are slow,
